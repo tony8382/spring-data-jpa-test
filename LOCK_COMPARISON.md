@@ -1,94 +1,150 @@
 # 併發鎖與版本控制架構設計報告 (Concurrency & Locking Architecture Report)
 
-本文件詳細分析在 **Spring Boot + Spring Data JPA** 架構下，處理 **User 多版本興趣紀錄 (Versioned User Interests)** 之高併發版本控制策略與資料庫鎖機制。
+本文件詳細分析在 **Spring Boot + Spring Data JPA** 架構下，本專案三個核心功能所採用的高併發控制策略，以及為什麼不同情境選擇了不同的解法。
 
 ---
 
 ## 1. 業務情境與難點分析 (Business Context)
 
-### 業務需求
-- 使用者 (User) 可以擁有多個興趣。
-- 每次更新興趣清單時，必須**保留歷史記錄**（不可覆蓋舊版本）。
-- 每次更新時，系統需自動分配遞增的版本號 (`version`)，且查詢預設傳回 `version` 最大的一組現行興趣。
+本專案具備三個需要版本號或序號管理的功能：
 
-### 高併發挑戰
-當同一個 `userId` 在極短時間內（同一微秒）收到多個平行更新請求 (Concurrent Requests) 時：
-1. **主鍵碰撞 (Constraint Collision)**：若未適當保護，多個請求可能同時計算出相同的 `version` 號碼，發送給資料庫時會引發 `DataIntegrityViolationException`。
-2. **版本號混淆 (Version Data Corruption)**：若不衝突但併發寫入，不同更新的興趣項目會被錯誤地混在同一個 `version` 號碼中。
+| 功能                 | 版本/序號 Key               | 計數器位置                      | 是否可能首次建立？        |
+| -------------------- | --------------------------- | ------------------------------- | ------------------------- |
+| 興趣版本 (Interests) | 固定：`userId`              | `users.latest_interest_version` | ❌（User 建立時已初始化） |
+| 運動版本 (Sports)    | 固定：`userId`              | `users.latest_sport_version`    | ❌（User 建立時已初始化） |
+| 訂餐序號 (Orders)    | 動態：`(userId, orderDate)` | `user_daily_order_seq`          | ✅（每天第一單才會建立）  |
 
----
-
-## 2. 併發控制方案比較 (Concurrency Control Strategies)
-
-針對上述併發問題，我們對 4 種常見的控制方案進行了對比：
-
-| 評比項目 | 方案 1：原子更新 (Atomic Increment) ⭐ **[本專案採用]** | 方案 2：顯式悲觀鎖 (Pessimistic Lock) | 方案 3：樂觀鎖 (Optimistic Lock) | 方案 4：Redis 分散式鎖 (Distributed Lock) |
-| :--- | :--- | :--- | :--- | :--- |
-| **運作機制** | `UPDATE users SET latest_version = latest_version + 1` | `SELECT ... FOR UPDATE` | Entity 加上 `@Version` 欄位 | 透過 Redis `Redisson` 鎖定 Key |
-| **歷史表掃描** | **零掃描** (直接維護 `User` 主表) | 需每次執行 `SELECT MAX(version)` 聚合掃描 | 需每次執行 `SELECT MAX(version)` 聚合掃描 | 需每次執行 `SELECT MAX(version)` 聚合掃描 |
-| **持鎖時間** | **極短 (微秒級 $\mu s$)** (僅在 SQL UPDATE 瞬間) | **長 (毫秒級 $ms$)** (涵蓋 Java 邏輯與網路往返) | **無鎖** (寫入時比對版本) | **無 DB 鎖** (Redis 記憶體鎖) |
-| **吞吐量 (TPS)** | **極高** (達到資料庫引擎極限) | 中等 (受限於網路往返) | 高 (高衝突時例外飆高) | 高 (需額外 Redis 硬體) |
-| **死鎖風險** | **幾乎為 0** | 較高 (多表交叉鎖定時易死鎖) | 0 | 0 |
-| **失敗處理** | 自動回滾還原，後續請求順暢接手 | 排隊等待 | 衝突時拋出 Exception，需 Client 重試 | 搶鎖失敗需重試 |
+這個**「計數器行是否永遠存在」**的差異，是選用不同方案的核心原因。
 
 ---
 
-## 3. 本專案採用的架構：方案 1 原理解析 (Atomic Increment)
+## 2. 高併發挑戰 (Concurrency Challenges)
 
-### 3.1 為什麼選擇「原子更新 (Atomic Increment)」？
+### 情境 A：固定 Key 的計數器（Interests / Sports）
 
-本專案在 [`UserRepository.java`](file:///e:/code/spring-jpa-test/src/main/java/com/example/demo/repository/UserRepository.java) 中實作了以下 SQL：
+當同一個 `userId` 同時收到多個平行更新請求：
+
+- **主鍵碰撞 (Constraint Collision)**：若未保護，多個請求可能同時計算出相同 `version`，導致 `DataIntegrityViolationException`。
+- **版本號混淆 (Data Corruption)**：不同請求的興趣/運動項目被錯誤混在同一 `version` 中。
+
+### 情境 B：動態 Key 的計數器（Orders）
+
+當同一個 `userId` 在同一天同時送出多張訂單：
+
+- 除了情境 A 的問題外，還多了**首次插入競爭 (Insert Race Condition)**：
+  當天的第一張訂單，`user_daily_order_seq` 中**不存在這個 `(userId, date)` 行**。
+  兩個 Thread 同時執行 `UPDATE` 都拿到 0 rows，然後都嘗試 `INSERT seq=1`，
+  其中一個必定 Primary Key 衝突失敗。
+
+---
+
+## 3. 方案比較表 (Strategy Comparison)
+
+| 評比項目          | 純原子更新 (Atomic Increment)   | 悲觀鎖 + 原子更新 (Pessimistic Lock + Atomic)    | 顯式悲觀鎖 (Pessimistic Lock Only)     | 樂觀鎖 (Optimistic Lock) |
+| :---------------- | :------------------------------ | :----------------------------------------------- | :------------------------------------- | :----------------------- |
+| **運作機制**      | `UPDATE SET col = col + 1`      | `SELECT FOR UPDATE` + `UPDATE SET col = col + 1` | `SELECT FOR UPDATE` + `SELECT MAX()`   | `@Version` + 失敗重試    |
+| **適用 Key 類型** | 固定（行永遠存在）              | 動態（行可能不存在，需 upsert）                  | 兩者皆可                               | 兩者皆可（需重試邏輯）   |
+| **持鎖時間**      | ⭐ 極短（微秒，僅 UPDATE 瞬間） | 略長（涵蓋 upsert + 訂單建立）                   | 長（涵蓋 SELECT MAX + 所有 Java 邏輯） | 無鎖                     |
+| **死鎖風險**      | ⭐ 幾乎為 0                     | 低（鎖同一行）                                   | 較高（多表交叉鎖定）                   | 0                        |
+| **失敗處理**      | 自動回滾，後續請求正確接手      | 序列化執行，全數成功                             | 排隊等待                               | 需 Client 端重試         |
+| **本專案採用**    | ✅ Interest / Sport 版本號      | ✅ Meal Order 序號                               | —                                      | —                        |
+
+---
+
+## 4. 本專案實作解析
+
+### 4.1 Interest / Sport 版本號：純原子遞增 ⭐
+
+**實作位置**：[`UserRepository.java`](file:///e:/code/spring-jpa-test/src/main/java/com/example/demo/repository/UserRepository.java)
 
 ```java
 @Modifying(clearAutomatically = true)
-@Query("UPDATE User u SET u.latestVersion = u.latestVersion + 1 WHERE u.id = :userId")
-int incrementLatestVersion(@Param("userId") Long userId);
+@Query("UPDATE User u SET u.latestInterestVersion = u.latestInterestVersion + 1 WHERE u.id = :userId")
+int incrementInterestVersion(@Param("userId") Long userId);
+
+@Modifying(clearAutomatically = true)
+@Query("UPDATE User u SET u.latestSportVersion = u.latestSportVersion + 1 WHERE u.id = :userId")
+int incrementSportVersion(@Param("userId") Long userId);
 ```
 
-#### 三大核心優勢：
-1. **完全省去 `SELECT MAX()` 聚合查詢**：
-   傳統做法每次寫入都必須發送 `SELECT MAX(version) FROM user_interests`。當歷史紀錄達到成千上萬筆時，這會造成極大的 DB 掃描開銷。原子更新將最新版本號直接維護在 `User.latest_version` 上，將查詢時間複雜度降為 $O(1)$。
-2. **利用資料庫引擎內部的行級隱式鎖 (Implicit Row Lock)**：
-   在執行 SQL `UPDATE` 的瞬間，資料庫引擎 (MySQL/H2) 會自動在 `users` 資料表的該行 Row 上加鎖。這個鎖**僅存在於執行該單條 UPDATE 語句的幾微秒內**，完全不會阻塞其他不相干的查詢。
-3. **`clearAutomatically = true` 確保快取一致性**：
-   SQL 執行完畢後，Spring Data JPA 會自動清空一級快取 (Persistence Context)，確保接下來的 `findById` 能精準讀取到 DB 引擎最新算完的 `latestVersion`。
+**為什麼可以只用純原子遞增？**
+
+`users` 資料表的行在使用者建立時就已存在，計數器行永遠不需要「首次建立」。
+因此每次操作都是單純的 `UPDATE`，資料庫在執行這條 SQL 的**微秒內**施加行鎖，完成即釋放：
+
+```
+Thread 1: UPDATE users SET latest_interest_version = latest_interest_version + 1  (得 v1)
+Thread 2: UPDATE users SET latest_interest_version = latest_interest_version + 1  (排隊微秒後得 v2)
+→ 100% 原子，無競爭 ✅
+```
+
+**`clearAutomatically = true` 的作用**：SQL 執行完畢後，Spring Data JPA 自動清空一級快取 (Persistence Context)，確保後續 `findById` 讀到 DB 最新遞增後的版本號，而非快取中的舊值。
 
 ---
 
-## 4. 事務回滾 (Rollback) 與零版本空洞機制 (Zero Version Gap)
+### 4.2 Meal Order 訂餐序號：悲觀鎖 + 原子遞增
 
-### 問題探討：如果中間失敗，版本號會跳號 (Gap) 嗎？
-
-**答案是：完全不會。**
-
-在 Spring 的 `@Transactional` 保護下：
-1. 當發送 `UPDATE users SET latest_version = latest_version + 1` 時，數值在資料庫 Transaction 內部暫存增加。
-2. 若後續步驟（例如寫入 `user_interests` 表）發生任何 Exception，Spring 會觸發 **`ROLLBACK`**。
-3. 資料庫的 Undo Log 會**強制將 `latest_version` 回復成變更前的原始數值**。
-4. 當下一個併發請求到達時，讀到的依然是被還原後的正確數值，進而精準 `+1`，**完全不會留下任何跳號或版本空洞**。
-
----
-
-## 5. 多執行緒併發驗證 (Multi-threaded Verification)
-
-專案包含多執行緒併發測試案例 ([`UserInterestTests.java`](file:///e:/code/spring-jpa-test/src/test/java/com/example/demo/UserInterestTests.java#L80-L130))：
+**實作位置**：[`UserRepository.java`](file:///e:/code/spring-jpa-test/src/main/java/com/example/demo/repository/UserRepository.java)（悲觀鎖）& [`UserDailyOrderSeqRepository.java`](file:///e:/code/spring-jpa-test/src/main/java/com/example/demo/repository/UserDailyOrderSeqRepository.java)（原子遞增）
 
 ```java
-@Test
-void testConcurrentUpdateUserInterests() throws Exception {
-    int numberOfThreads = 10;
-    ExecutorService executorService = Executors.newFixedThreadPool(numberOfThreads);
-    CountDownLatch startLatch = new CountDownLatch(1);
-    CountDownLatch endLatch = new CountDownLatch(numberOfThreads);
+// Step 1: 悲觀鎖鎖住 User 行，同 userId 的請求強制序列化
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@Query("SELECT u FROM User u WHERE u.id = :id")
+Optional<User> findByIdWithLock(@Param("id") Long id);
 
-    // 模擬 10 個平行執行緒在同一毫秒內齊發...
-    startLatch.countDown();
-    endLatch.await();
-
-    // 驗證 10 個請求 100% 成功，最終 latestVersion 精準等於 10，且歷史表包含 10 個獨立版本
-    assertEquals(10, finalUser.getCurrentVersion());
-    assertEquals(10, history.size());
-}
+// Step 2: 原子遞增 (userId, orderDate) 的序號
+@Modifying(clearAutomatically = true)
+@Query("UPDATE UserDailyOrderSeq s SET s.seq = s.seq + 1 WHERE s.userId = :userId AND s.orderDate = :orderDate")
+int incrementSeq(@Param("userId") Long userId, @Param("orderDate") LocalDate orderDate);
 ```
 
-測試結果全數通過，證實在高併發情境下，資料一致性與正確性皆達到 100%。
+**為什麼需要悲觀鎖？**
+
+`user_daily_order_seq(userId, orderDate)` 是按天動態產生的行。  
+每天第一張訂單時，這行**不存在**，需要 `INSERT seq=1`（Upsert）。  
+若不加鎖，多個 Thread 同時嘗試 INSERT 相同 PK 會衝突：
+
+```
+❌ 無鎖情境（Thread 1 & 2 同時下今天第一單）：
+  Thread 1: incrementSeq → 0 rows (行不存在)
+  Thread 2: incrementSeq → 0 rows (行不存在)
+  Thread 1: INSERT seq=1  ✅
+  Thread 2: INSERT seq=1  ❌ Primary Key 衝突！
+
+✅ 加上悲觀鎖後：
+  Thread 1: SELECT FOR UPDATE (鎖住 user 行)
+  Thread 2: SELECT FOR UPDATE (排隊等待)
+  Thread 1: incrementSeq → 0 rows → INSERT seq=1 → COMMIT → 釋放鎖
+  Thread 2: 取得鎖 → incrementSeq → UPDATE 得 seq=2 → COMMIT
+  Thread 3: 取得鎖 → incrementSeq → UPDATE 得 seq=3 → COMMIT
+  → 全部成功 ✅
+```
+
+---
+
+## 5. 事務回滾與序號完整性 (Rollback & Zero Gap)
+
+在 Spring 的 `@Transactional` 保護下：
+
+1. `UPDATE latest_interest_version = latest_interest_version + 1` 執行後，數值在 Transaction 內暫存。
+2. 若後續步驟（如寫入 `user_interests`）發生任何 Exception，Spring 觸發 `ROLLBACK`。
+3. 資料庫 Undo Log 將計數器**強制回復成原始數值**。
+4. 下一個請求到達時讀到的仍是正確值，進而精準 `+1`，**不留下任何跳號或版本空洞**。
+
+訂餐序號同理：若 `createMealOrder` 中途失敗，`user_daily_order_seq.seq` 亦會被 Undo Log 回復。
+
+---
+
+## 6. 多執行緒併發驗證 (Multi-threaded Verification)
+
+本專案包含以下併發壓測案例（全部通過 ✅）：
+
+| 測試案例                                                                                                             | 執行緒數 | 驗證項目                                             |
+| -------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------- |
+| [`UserInterestTests.testConcurrentUpdateUserInterests`](src/test/java/com/example/demo/UserInterestTests.java)       | 10       | 10 個版本各自唯一，最終 `latestInterestVersion = 10` |
+| [`MealOrderTests.testConcurrentOrderCreationForSameUserSameDay`](src/test/java/com/example/demo/MealOrderTests.java) | 5        | 5 張訂單各自唯一序號，全數成功無 PK 衝突             |
+
+```
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+```

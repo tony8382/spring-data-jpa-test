@@ -1,8 +1,6 @@
 package com.example.demo.controller;
 
-import com.example.demo.dto.UserInterestHistoryDto;
-import com.example.demo.dto.UserInterestRequestDto;
-import com.example.demo.dto.UserResponseDto;
+import com.example.demo.dto.*;
 import com.example.demo.entity.User;
 import com.example.demo.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -19,13 +17,13 @@ public class UserController {
 
     private final UserService userService;
 
-    // Get all users with their latest version interests
+    // Get all users with their latest version interests and sports
     @GetMapping
     public List<UserResponseDto> getAllUsers() {
         return userService.getAllUsers();
     }
 
-    // Get user by ID with latest version interests
+    // Get user by ID with latest version interests and sports
     @GetMapping("/{id}")
     public ResponseEntity<UserResponseDto> getUserById(@PathVariable Long id) {
         return userService.getUserById(id)
@@ -61,7 +59,8 @@ public class UserController {
         return ResponseEntity.notFound().build();
     }
 
-    // Add / Update user interests (Creates new version = maxVersion + 1)
+    // --- Interests Endpoints ---
+
     @PostMapping("/{id}/interests")
     public ResponseEntity<UserResponseDto> updateUserInterests(
             @PathVariable Long id,
@@ -72,7 +71,6 @@ public class UserController {
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
-    // Get latest version interests for a user
     @GetMapping("/{id}/interests")
     public ResponseEntity<List<String>> getLatestUserInterests(@PathVariable Long id) {
         return userService.getLatestUserInterests(id)
@@ -80,10 +78,35 @@ public class UserController {
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
-    // Get complete version history of interests for a user
     @GetMapping("/{id}/interests/history")
     public ResponseEntity<List<UserInterestHistoryDto>> getUserInterestHistory(@PathVariable Long id) {
         return userService.getUserInterestHistory(id)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    // --- Sports Endpoints ---
+
+    @PostMapping("/{id}/sports")
+    public ResponseEntity<UserResponseDto> updateUserSports(
+            @PathVariable Long id,
+            @RequestBody UserSportRequestDto request) {
+        List<String> sports = request != null ? request.getSports() : null;
+        return userService.updateUserSports(id, sports)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/sports")
+    public ResponseEntity<List<String>> getLatestUserSports(@PathVariable Long id) {
+        return userService.getLatestUserSports(id)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/sports/history")
+    public ResponseEntity<List<UserSportHistoryDto>> getUserSportHistory(@PathVariable Long id) {
+        return userService.getUserSportHistory(id)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }

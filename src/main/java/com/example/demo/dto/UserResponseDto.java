@@ -16,6 +16,8 @@ public class UserResponseDto {
     private String name;
     private String email;
     private LocalDateTime createdAt;
-    private Integer currentVersion;
+    private Integer latestInterestVersion;
+    private Integer latestSportVersion;
     private List<String> interests;
+    private List<String> sports;
 }

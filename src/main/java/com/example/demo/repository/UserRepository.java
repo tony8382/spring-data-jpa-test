@@ -17,6 +17,10 @@ public interface UserRepository extends JpaRepository<User, Long> {
     boolean existsByEmail(String email);
 
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE User u SET u.latestVersion = u.latestVersion + 1 WHERE u.id = :userId")
-    int incrementLatestVersion(@Param("userId") Long userId);
+    @Query("UPDATE User u SET u.latestInterestVersion = u.latestInterestVersion + 1 WHERE u.id = :userId")
+    int incrementInterestVersion(@Param("userId") Long userId);
+
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE User u SET u.latestSportVersion = u.latestSportVersion + 1 WHERE u.id = :userId")
+    int incrementSportVersion(@Param("userId") Long userId);
 }

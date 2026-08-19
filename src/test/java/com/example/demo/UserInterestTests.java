@@ -35,7 +35,7 @@ class UserInterestTests {
         assertTrue(userOpt.isPresent());
 
         UserResponseDto user = userOpt.get();
-        assertEquals(2, user.getCurrentVersion());
+        assertEquals(2, user.getLatestInterestVersion());
         assertEquals(3, user.getInterests().size());
         assertTrue(user.getInterests().containsAll(Arrays.asList("Coding", "Reading", "Music")));
     }
@@ -52,7 +52,7 @@ class UserInterestTests {
         Optional<UserResponseDto> updatedV1 = userService.updateUserInterests(userId, v1Interests);
 
         assertTrue(updatedV1.isPresent());
-        assertEquals(1, updatedV1.get().getCurrentVersion());
+        assertEquals(1, updatedV1.get().getLatestInterestVersion());
         assertEquals(2, updatedV1.get().getInterests().size());
 
         // Step 2: Add Version 2 interests (Update)
@@ -60,7 +60,7 @@ class UserInterestTests {
         Optional<UserResponseDto> updatedV2 = userService.updateUserInterests(userId, v2Interests);
 
         assertTrue(updatedV2.isPresent());
-        assertEquals(2, updatedV2.get().getCurrentVersion());
+        assertEquals(2, updatedV2.get().getLatestInterestVersion());
         assertEquals(3, updatedV2.get().getInterests().size());
         assertTrue(updatedV2.get().getInterests().containsAll(Arrays.asList("Hiking", "Photography", "Swimming")));
 
@@ -123,7 +123,7 @@ class UserInterestTests {
 
         // Check final version on User
         UserResponseDto finalUser = userService.getUserById(userId).get();
-        assertEquals(10, finalUser.getCurrentVersion(), "Final latestVersion should be exactly 10");
+        assertEquals(10, finalUser.getLatestInterestVersion(), "Final latestInterestVersion should be exactly 10");
 
         // Check version history has 10 distinct versions
         List<UserInterestHistoryDto> history = userService.getUserInterestHistory(userId).get();

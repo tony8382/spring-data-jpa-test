@@ -24,9 +24,13 @@ public class User {
     @Column(nullable = false, unique = true, length = 100)
     private String email;
 
-    @Column(name = "latest_version", nullable = false)
+    @Column(name = "latest_interest_version", nullable = false)
     @Builder.Default
-    private Integer latestVersion = 0;
+    private Integer latestInterestVersion = 0;
+
+    @Column(name = "latest_sport_version", nullable = false)
+    @Builder.Default
+    private Integer latestSportVersion = 0;
 
     @Column(name = "created_at")
     private LocalDateTime createdAt;
@@ -34,7 +38,8 @@ public class User {
     public User(String name, String email) {
         this.name = name;
         this.email = email;
-        this.latestVersion = 0;
+        this.latestInterestVersion = 0;
+        this.latestSportVersion = 0;
         this.createdAt = LocalDateTime.now();
     }
 
@@ -43,8 +48,11 @@ public class User {
         if (this.createdAt == null) {
             this.createdAt = LocalDateTime.now();
         }
-        if (this.latestVersion == null) {
-            this.latestVersion = 0;
+        if (this.latestInterestVersion == null) {
+            this.latestInterestVersion = 0;
+        }
+        if (this.latestSportVersion == null) {
+            this.latestSportVersion = 0;
         }
     }
 }

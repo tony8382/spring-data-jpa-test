@@ -1,6 +1,6 @@
-INSERT INTO users (name, email, created_at) VALUES ('Alex Chen', 'alex@example.com', CURRENT_TIMESTAMP);
-INSERT INTO users (name, email, created_at) VALUES ('Bob Wang', 'bob@example.com', CURRENT_TIMESTAMP);
-INSERT INTO users (name, email, created_at) VALUES ('Charlie Lin', 'charlie@example.com', CURRENT_TIMESTAMP);
+INSERT INTO users (name, email, latest_version, created_at) VALUES ('Alex Chen', 'alex@example.com', 2, CURRENT_TIMESTAMP);
+INSERT INTO users (name, email, latest_version, created_at) VALUES ('Bob Wang', 'bob@example.com', 1, CURRENT_TIMESTAMP);
+INSERT INTO users (name, email, latest_version, created_at) VALUES ('Charlie Lin', 'charlie@example.com', 0, CURRENT_TIMESTAMP);
 
 -- Alex Chen (User 1) Version 1 interests
 INSERT INTO user_interests (user_id, interest_name, version, created_at) VALUES (1, 'Basketball', 1, CURRENT_TIMESTAMP);

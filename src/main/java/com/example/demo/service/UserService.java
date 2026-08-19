@@ -63,14 +63,18 @@ public class UserService {
 
     @Transactional
     public Optional<UserResponseDto> updateUserInterests(Long userId, List<String> interestNames) {
-        Optional<User> userOpt = userRepository.findById(userId);
-        if (!userOpt.isPresent()) {
+        if (!userRepository.existsById(userId)) {
             return Optional.empty();
         }
 
-        Integer currentMaxVersion = userInterestRepository.findMaxVersionByUserId(userId).orElse(0);
-        int nextVersion = currentMaxVersion + 1;
+        // 1. Atomic update of latestVersion on users table (SQL: UPDATE users SET latest_version = latest_version + 1 WHERE id = ?)
+        userRepository.incrementLatestVersion(userId);
 
+        // 2. Fetch updated User entity with incremented latestVersion
+        User user = userRepository.findById(userId).get();
+        int nextVersion = user.getLatestVersion();
+
+        // 3. Save new interests under the new version
         if (interestNames != null && !interestNames.isEmpty()) {
             List<UserInterest> newInterests = interestNames.stream()
                     .map(name -> new UserInterest(userId, name, nextVersion))
@@ -78,20 +82,22 @@ public class UserService {
             userInterestRepository.saveAll(newInterests);
         }
 
-        return Optional.of(mapToUserResponseDto(userOpt.get()));
+        return Optional.of(mapToUserResponseDto(user));
     }
 
     public Optional<List<String>> getLatestUserInterests(Long userId) {
-        if (!userRepository.existsById(userId)) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (!userOpt.isPresent()) {
             return Optional.empty();
         }
 
-        Optional<Integer> maxVersionOpt = userInterestRepository.findMaxVersionByUserId(userId);
-        if (!maxVersionOpt.isPresent()) {
+        User user = userOpt.get();
+        Integer latestVersion = user.getLatestVersion();
+        if (latestVersion == null || latestVersion == 0) {
             return Optional.of(Collections.emptyList());
         }
 
-        List<UserInterest> latestInterests = userInterestRepository.findByUserIdAndVersion(userId, maxVersionOpt.get());
+        List<UserInterest> latestInterests = userInterestRepository.findByUserIdAndVersion(userId, latestVersion);
         List<String> result = latestInterests.stream()
                 .map(UserInterest::getInterestName)
                 .collect(Collectors.toList());
@@ -125,12 +131,10 @@ public class UserService {
 
     private UserResponseDto mapToUserResponseDto(User user) {
         Long userId = user.getId();
-        Optional<Integer> maxVersionOpt = userInterestRepository.findMaxVersionByUserId(userId);
-
-        Integer currentVersion = maxVersionOpt.orElse(0);
+        Integer currentVersion = user.getLatestVersion() != null ? user.getLatestVersion() : 0;
         List<String> interests = Collections.emptyList();
 
-        if (maxVersionOpt.isPresent()) {
+        if (currentVersion > 0) {
             List<UserInterest> latestInterests = userInterestRepository.findByUserIdAndVersion(userId, currentVersion);
             interests = latestInterests.stream()
                     .map(UserInterest::getInterestName)

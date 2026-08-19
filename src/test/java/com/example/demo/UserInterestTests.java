@@ -9,16 +9,18 @@ import com.example.demo.service.UserService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
-@Transactional
 class UserInterestTests {
 
     @Autowired
@@ -79,28 +81,52 @@ class UserInterestTests {
     }
 
     @Test
-    void testMaxVersionDerivation() {
-        User newUser = new User("Eve Lee", "eve.test@example.com");
-        UserResponseDto created = userService.createUser(newUser);
-        Long userId = created.getId();
+    void testConcurrentUpdateUserInterests() throws Exception {
+        // Create a new user for high-concurrency test
+        User newUser = new User("Concurrent Test User", "concurrent.test@example.com");
+        UserResponseDto createdUser = userService.createUser(newUser);
+        Long userId = createdUser.getId();
 
-        // No interests yet -> version 0
-        assertEquals(0, userService.getUserById(userId).get().getCurrentVersion());
+        int numberOfThreads = 10;
+        ExecutorService executorService = Executors.newFixedThreadPool(numberOfThreads);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        CountDownLatch endLatch = new CountDownLatch(numberOfThreads);
 
-        // Version 1
-        userService.updateUserInterests(userId, Arrays.asList("Art"));
-        assertEquals(1, userService.getUserById(userId).get().getCurrentVersion());
+        AtomicInteger successCount = new AtomicInteger(0);
+        AtomicInteger failureCount = new AtomicInteger(0);
 
-        // Version 2
-        userService.updateUserInterests(userId, Arrays.asList("Art", "Design"));
-        assertEquals(2, userService.getUserById(userId).get().getCurrentVersion());
+        // Submit 10 parallel update tasks
+        for (int i = 1; i <= numberOfThreads; i++) {
+            final int index = i;
+            executorService.submit(() -> {
+                try {
+                    startLatch.await(); // Hold all threads until signal
+                    userService.updateUserInterests(userId, Arrays.asList("Interest_A_" + index, "Interest_B_" + index));
+                    successCount.incrementAndGet();
+                } catch (Exception e) {
+                    failureCount.incrementAndGet();
+                    e.printStackTrace();
+                } finally {
+                    endLatch.countDown();
+                }
+            });
+        }
 
-        // Version 3
-        userService.updateUserInterests(userId, Arrays.asList("AI", "Robotics"));
-        UserResponseDto latest = userService.getUserById(userId).get();
+        // Fire all 10 threads simultaneously
+        startLatch.countDown();
+        endLatch.await();
+        executorService.shutdown();
 
-        assertEquals(3, latest.getCurrentVersion());
-        assertEquals(2, latest.getInterests().size());
-        assertTrue(latest.getInterests().containsAll(Arrays.asList("AI", "Robotics")));
+        // Verification assertions
+        assertEquals(10, successCount.get(), "All 10 parallel requests should succeed without exceptions");
+        assertEquals(0, failureCount.get(), "Zero parallel requests should fail");
+
+        // Check final version on User
+        UserResponseDto finalUser = userService.getUserById(userId).get();
+        assertEquals(10, finalUser.getCurrentVersion(), "Final latestVersion should be exactly 10");
+
+        // Check version history has 10 distinct versions
+        List<UserInterestHistoryDto> history = userService.getUserInterestHistory(userId).get();
+        assertEquals(10, history.size(), "History should contain exactly 10 distinct version entries");
     }
 }
